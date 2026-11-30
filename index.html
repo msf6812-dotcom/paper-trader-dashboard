@@ -172,6 +172,13 @@
     }
     .badge.up { color: var(--mint); background: rgba(34,227,160,0.12); }
     .badge.dn { color: var(--coral); background: rgba(255,90,110,0.12); }
+    .tag {
+      display:inline-block; font-size:10px; font-weight:600; letter-spacing:.04em;
+      text-transform:uppercase; color:#93C5FD; background:rgba(59,130,246,.16);
+      border:1px solid rgba(255,255,255,.1); border-radius:999px; padding:1px 7px;
+      margin-left:6px; vertical-align:middle;
+    }
+    .tag.s1, .tag.s2 { color:#CBD5E1; background:rgba(148,163,184,.12); }
     .empty { text-align: center; color: var(--muted); padding: 28px 12px; }
     .empty strong { display: block; color: #fff; font-size: 15px; font-weight: 650; margin-bottom: 4px; }
     .note { color: var(--muted-2); font-size: 12px; padding: 4px 4px 8px; line-height: 1.45; }
@@ -260,8 +267,9 @@
             </div>
           </article>
           <article class="glass kpi">
-            <div class="lbl">Trades today</div>
-            <div class="num" id="tdNum">0<span style="font-size:16px;color:var(--muted);font-weight:600"> / 4</span></div>
+            <div class="lbl">Trades / 20 min</div>
+            <div class="num" id="tdNum">0<span style="font-size:16px;color:var(--muted);font-weight:600"> / 40</span></div>
+            <div class="sub" id="tdSub">0 today · Fees paid $0.00</div>
             <div class="progress" id="tdBar" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
           </article>
         </div>
@@ -313,8 +321,9 @@
   </div>
 
 <script>
+window.PAPER_DATA_URL="https://raw.githubusercontent.com/msf6812-dotcom/paper-trader-dashboard/main/data.json";
 const state = { data:null, candles:null, symbol:"BTC-USD", tf:"1D", mode:"equity", chart:null, series:null, view:"overview" };
-const DAILY_MAX = 4;
+const DAILY_MAX = 40;
 
 function money(v, sign) {
   if (v==null || v==="") return "—";
@@ -394,8 +403,23 @@ function renderHero(d){
     const day=(d.updated_at_et||"").slice(0,10);
     return day && s.startsWith(day);
   }).length;
-  document.getElementById("tdNum").innerHTML = todayCount+`<span style="font-size:16px;color:var(--muted);font-weight:600"> / ${DAILY_MAX}</span>`;
-  [...document.getElementById("tdBar").children].forEach((s,i)=>s.classList.toggle("on", i<Math.min(todayCount,DAILY_MAX)));
+  const t20 = Number(d.trades_last_20m!=null ? d.trades_last_20m : todayCount);
+  const target = Number(d.trades_target_20m || DAILY_MAX);
+  const fees = Number(d.fees_paid||0);
+  document.getElementById("tdNum").innerHTML = t20+`<span style="font-size:16px;color:var(--muted);font-weight:600"> / ${target}</span>`;
+  const tdSub=document.getElementById("tdSub");
+  if(tdSub) tdSub.textContent = todayCount+" today · Fees paid "+money(fees);
+  const bar=document.getElementById("tdBar");
+  if(bar){
+    const segs=4;
+    if(bar.children.length!==segs){ bar.innerHTML="<span></span><span></span><span></span><span></span>"; }
+    const filled=target? Math.min(segs, Math.round((t20/target)*segs)) : 0;
+    [...bar.children].forEach((s,i)=>s.classList.toggle("on", i<filled));
+  }
+  const pnlSub=document.getElementById("pnlSub");
+  if(pnlSub){
+    pnlSub.textContent="Today "+money(today,true)+" ("+pct(d.pnl_today_pct)+") · Fees "+money(fees);
+  }
 }
 
 function renderTrades(d){
@@ -416,10 +440,13 @@ function renderTrades(d){
       badge=`<div class="badge ${up?"up":"dn"}">${up?"▲":"▼"} ${money(pnl,true)}</div>`;
     }
     const time=(t.time_et||"").replace(/^\d{4}-\d{2}-\d{2} /," ").replace(" ET","");
+    const strat=String(t.strategy||"").trim();
+    const tag=strat?`<span class="tag ${esc(strat.toLowerCase())}">${esc(strat)}</span>`:"";
+    const sec=[t.qty!=null?`${t.qty} @ ${t.price??""}`:"", t.reason||""].filter(Boolean).join(" · ");
     return `<div class="msg" style="animation:fadeup .35s ease both;animation-delay:${Math.min(i,8)*40}ms">
       <div class="av">${esc(initials(t.symbol))}</div>
-      <div class="mid"><div class="pri">${esc(verb)} ${esc((t.symbol||"").replace("-USD",""))}</div>
-      <div class="sec">${esc(t.qty??"")} @ ${esc(t.price??"")}</div></div>
+      <div class="mid"><div class="pri">${esc(verb)} ${esc((t.symbol||"").replace("-USD",""))}${tag}</div>
+      <div class="sec">${esc(sec)}</div></div>
       <div class="right"><div class="when">${esc(time)}</div>${badge}</div>
     </div>`;
   }).join("");
@@ -590,19 +617,33 @@ async function loadCandles(){
   }catch(e){}
 }
 async function load(){
-  try{
-    const res=await fetch("data.json?t="+Date.now(),{cache:"no-store"});
-    if(!res.ok) throw new Error(res.status);
-    render(await res.json());
-    loadChartLib().then(loadCandles);
-  }catch(e){
+  const qs="?t="+Date.now();
+  const urls=[];
+  if(state.feedUrl) urls.push(state.feedUrl+qs);
+  if(window.PAPER_DATA_URL) urls.push(window.PAPER_DATA_URL+qs);
+  urls.push("data.json"+qs);
+  urls.push("https://raw.githubusercontent.com/msf6812-dotcom/paper-trader-dashboard/main/data.json"+qs);
+  let loaded=false, lastErr=null;
+  for(const url of urls){
+    try{
+      const res=await fetch(url,{cache:"no-store"});
+      if(!res.ok) { lastErr=res.status; continue; }
+      const d=await res.json();
+      if(d && d.data_feed_url) state.feedUrl=d.data_feed_url;
+      render(d);
+      loadChartLib().then(loadCandles);
+      loaded=true;
+      break;
+    }catch(e){ lastErr=e; }
+  }
+  if(!loaded){
     const live=document.getElementById("live");
     live.className="live bad";
     document.getElementById("liveText").textContent="Unable to load";
   }
 }
 bind(); load();
-setInterval(load,30000);
+setInterval(load,15000);
 setInterval(()=>{ if(state.data) setLive(state.data); },1000);
 </script>
 </body>
